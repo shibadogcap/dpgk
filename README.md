@@ -58,6 +58,43 @@ go run github.com/shibadogcap/dpgk@latest --help
 go run github.com/shibadogcap/dpgk@latest ls -la
 ```
 
+### バイナリマネージャ経由でインストール
+
+#### mise
+
+[mise](https://mise.jdx.dev/) を使用している場合は、以下のコマンドでGitHubのリリースから直接インストールできます（Zipアセットからバイナリが自動抽出されます）。
+
+```bash
+mise use -g github:shibadogcap/dpgk
+```
+
+#### aqua
+
+[aqua](https://aquaproj.github.io/) を使用している場合は、`aqua.yaml` と同じディレクトリに `registry.yaml` を作成し、ローカルレジストリとして登録することでインストールできます（Zipアセットからバイナリが自動抽出されます）。
+
+`aqua.yaml` の設定例：
+```yaml
+registries:
+  - name: local
+    type: local
+    path: registry.yaml
+
+packages:
+  - name: shibadogcap/dpgk@v0.1.2
+    registry: local
+```
+
+`registry.yaml` の設定例：
+```yaml
+packages:
+  - type: github_release
+    repo_owner: shibadogcap
+    repo_name: dpgk
+    asset: dpgk-{{.OS}}-{{.Arch}}.zip
+    files:
+      - name: dpgk
+```
+
 ### バイナリをダウンロード
 
 [Releases](https://github.com/shibadogcap/dpgk/releases) から各プラットフォームのバイナリをダウンロードし、パスの通った場所に配置してください。
@@ -117,3 +154,4 @@ dpgk <command>
 - [@iorinu](https://github.com/iorinu) (PR #1) — READMEのタイポ修正
 - [@rokuosan](https://github.com/rokuosan) (PR #2) — `go run` による直接実行を可能にするためのモジュール名修正
 - [@chan-mai](https://github.com/chan-mai) (PR #3) — 端末リサイズ時のバグ修正、ユニットテスト追加
+- [@Tangping_Manong](https://x.com/Tangping_Manong) (X/Twitter) — `mise` および `aqua` によるインストール方法の追加をご提案いただきました ([ポスト](https://x.com/Tangping_Manong/status/2077738729343729995))
