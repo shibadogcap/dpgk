@@ -145,7 +145,7 @@ dpgk <command>
 
 - [`ptyx`](https://github.com/KennethanCeyer/ptyx) — クロスプラットフォームPTYライブラリ
 - [`lolcat`](https://github.com/busyloop/lolcat) — 虹色出力のインスピレーション元
-- `dpkg` — 名前をインスパイアしました
+- `dpkg` — 名前にインスパイアされています
 
 ### コントリビューター
 
