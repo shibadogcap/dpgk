@@ -882,7 +882,7 @@ func isZeroWidth(r rune) bool {
 		(r >= 0xFE00 && r <= 0xFE0F) ||
 		(r >= 0xE0100 && r <= 0xE01EF) ||
 		(r >= 0x200B && r <= 0x200F) || // ZWSP, ZWNJ, ZWJ, LRM, RLM
-		r == 0xFEFF                      // BOM
+		r == 0xFEFF // BOM
 }
 
 // isPlaceholder checks if a rune is the special Kitty image placeholder character.
