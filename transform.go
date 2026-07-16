@@ -23,13 +23,16 @@ const (
 	stateCSI
 	stateOSC
 	stateESCInOSC
+	stateBypass
+	stateESCInBypass
 )
 
 // ─── screen cell ────────────────────────────────────────────────────────
 
 type cell struct {
-	ch    rune
-	valid bool
+	ch      rune
+	valid   bool
+	fgColor []byte
 }
 
 // ─── RainbowTransformer ─────────────────────────────────────────────────
@@ -76,6 +79,14 @@ type RainbowTransformer struct {
 	// Animation mode (static content redraw)
 	idleSince   time.Time
 	animRunning atomic.Bool
+
+	// Stateful SGR pending (for Unicode placeholders)
+	pendingSGR bytes.Buffer
+	hasPending bool
+
+	// Buffer to reuse for parsing CSI parameters without heap allocation
+	csiParamsBuf        [32]int
+	pendingCsiParamsBuf [32]int
 }
 
 func NewRainbowTransformer(dst io.Writer, speedHz, freq float64, rows, cols int, redrawHz float64) *RainbowTransformer {
@@ -178,25 +189,23 @@ func (t *RainbowTransformer) animLoop(redrawHz float64) {
 				t.altScreen &&
 				t.scrRows > 0 && t.scrCols > 0 &&
 				t.hasAnyCell()
-			t.mu.Unlock()
 
 			if shouldRedraw {
 				t.animRunning.Store(true)
-				t.redraw()
+				t.redrawLocked()
 			} else {
 				t.animRunning.Store(false)
 			}
+			t.mu.Unlock()
 		case <-t.done:
 			return
 		}
 	}
 }
 
-// redraw re-renders the entire screen buffer with current rainbow hues.
-func (t *RainbowTransformer) redraw() {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
+// redrawLocked re-renders the entire screen buffer with current rainbow hues.
+// Expects t.mu to be held by the caller.
+func (t *RainbowTransformer) redrawLocked() {
 	if !t.hasAnyCell() {
 		return
 	}
@@ -216,7 +225,12 @@ func (t *RainbowTransformer) redraw() {
 			}
 			hue := phase + t.freq*(float64(r)*0.6+float64(c))
 			buf.WriteString(fmt.Sprintf("\x1b[%d;%dH", r+1, c+1))
-			buf.WriteString(rainbowSeq(hue))
+			isPlaceholder := isPlaceholder(cell.ch)
+			if isPlaceholder && len(cell.fgColor) > 0 {
+				buf.Write(cell.fgColor)
+			} else if cell.ch != ' ' && !isPlaceholder {
+				buf.WriteString(rainbowSeq(hue))
+			}
 			buf.WriteRune(cell.ch)
 		}
 	}
@@ -270,39 +284,45 @@ func (t *RainbowTransformer) Write(p []byte) (int, error) {
 			t.handleTextByte(out, phase, b)
 		case stateESC:
 			t.escBuf.WriteByte(b)
+			handled := true
 			switch b {
 			case '[':
 				t.state = stateCSI
+				handled = false
 			case ']':
+				t.flushPendingSGR(out)
+				out.Write(t.escBuf.Bytes())
 				t.state = stateOSC
+				handled = false
+			case 'P', '_': // DCS or APC – bypass directly to output (ST terminated)
+				t.flushPendingSGR(out)
+				out.Write(t.escBuf.Bytes())
+				t.state = stateBypass
+				handled = false
 			case '7': // DECSC – save cursor
 				t.saveRow, t.saveCol = t.curRow, t.curCol
-				out.Write(t.escBuf.Bytes())
-				t.state = stateText
 			case '8': // DECRC – restore cursor
 				t.curRow, t.curCol = t.saveRow, t.saveCol
-				out.Write(t.escBuf.Bytes())
-				t.state = stateText
 			case '(', ')', '*', '+', '-', '.', '/', '%', '"', '#', ' ':
 				// Prefix that expects one following byte to complete the escape.
 				t.state = stateESCCollect
+				handled = false
 			case 'M': // RI – reverse index (scroll down)
 				if t.curRow == 0 {
 					t.scrollDown(1)
 				} else {
 					t.curRow--
 				}
-				out.Write(t.escBuf.Bytes())
-				t.state = stateText
 			case 'D': // IND – index (scroll up)
 				if t.curRow >= t.scrRows-1 {
 					t.scrollUp(1)
 				} else {
 					t.curRow++
 				}
-				out.Write(t.escBuf.Bytes())
-				t.state = stateText
 			default:
+				// do nothing, handled is true
+			}
+			if handled {
 				out.Write(t.escBuf.Bytes())
 				t.state = stateText
 			}
@@ -320,21 +340,41 @@ func (t *RainbowTransformer) Write(p []byte) (int, error) {
 			}
 
 		case stateOSC:
-			t.escBuf.WriteByte(b)
-			switch b {
-			case '\x1b':
+			if b == '\x1b' {
+				out.WriteByte('\x1b')
 				t.state = stateESCInOSC
-			case '\a':
-				out.Write(t.escBuf.Bytes())
+			} else if b == '\a' {
+				out.WriteByte(b)
 				t.state = stateText
+			} else {
+				out.WriteByte(b)
 			}
 
 		case stateESCInOSC:
-			t.escBuf.WriteByte(b)
 			if b == '\\' {
-				out.Write(t.escBuf.Bytes())
+				out.WriteByte('\\')
+				t.state = stateText
+			} else {
+				out.WriteByte(b)
+				t.state = stateOSC
 			}
-			t.state = stateText
+
+		case stateBypass:
+			if b == '\x1b' {
+				out.WriteByte('\x1b')
+				t.state = stateESCInBypass
+			} else {
+				out.WriteByte(b)
+			}
+
+		case stateESCInBypass:
+			if b == '\\' {
+				out.WriteByte('\\')
+				t.state = stateText
+			} else {
+				out.WriteByte(b)
+				t.state = stateBypass
+			}
 		}
 	}
 
@@ -345,6 +385,10 @@ func (t *RainbowTransformer) Write(p []byte) (int, error) {
 // ─── text handling ──────────────────────────────────────────────────────
 
 func (t *RainbowTransformer) handleTextByte(out *bytes.Buffer, phase float64, b byte) {
+	if (b < 0x20 && b != '\x1b') || b == 0x7f {
+		t.flushPendingSGR(out)
+	}
+
 	switch b {
 	case '\n':
 		if t.curRow >= t.scrRows-1 {
@@ -361,13 +405,15 @@ func (t *RainbowTransformer) handleTextByte(out *bytes.Buffer, phase float64, b 
 		tab := 8 - (t.curCol % 8)
 		for j := 0; j < tab; j++ {
 			if t.curCol < t.scrCols {
-				t.putCell(' ', phase)
-				hue := phase + t.freq*(float64(t.curRow)*0.6+float64(t.curCol))
-				out.WriteString(rainbowSeq(hue))
+				t.putCell(' ', nil)
 				out.WriteByte(' ')
 				t.curCol++
 			}
 		}
+	case '\x1b':
+		t.escBuf.Reset()
+		t.escBuf.WriteByte(b)
+		t.state = stateESC
 	case '\b':
 		if t.curCol > 0 {
 			t.curCol--
@@ -375,10 +421,6 @@ func (t *RainbowTransformer) handleTextByte(out *bytes.Buffer, phase float64, b 
 		out.WriteByte(b)
 	case '\x7f':
 		out.WriteByte(b)
-	case '\x1b':
-		t.escBuf.Reset()
-		t.escBuf.WriteByte(b)
-		t.state = stateESC
 	default:
 		if b < 0x20 {
 			out.WriteByte(b)
@@ -404,6 +446,11 @@ func (t *RainbowTransformer) handleTextByte(out *bytes.Buffer, phase float64, b 
 }
 
 func (t *RainbowTransformer) emitText(out *bytes.Buffer, phase float64, r rune) {
+	if isZeroWidth(r) {
+		out.WriteRune(r)
+		return
+	}
+
 	if t.curCol >= t.scrCols {
 		if t.curRow >= t.scrRows-1 {
 			t.scrollUp(1)
@@ -412,20 +459,36 @@ func (t *RainbowTransformer) emitText(out *bytes.Buffer, phase float64, r rune) 
 		}
 		t.curCol = 0
 	}
-	t.putCell(r, phase)
-	hue := phase + t.freq*(float64(t.curRow)*0.6+float64(t.curCol))
-	out.WriteString(rainbowSeq(hue))
+	isPlaceholder := isPlaceholder(r)
+
+	var fg []byte
+	if t.hasPending {
+		if isPlaceholder {
+			fg = bytes.Clone(t.pendingSGR.Bytes())
+			out.Write(fg)
+			t.pendingSGR.Reset()
+			t.hasPending = false
+		} else {
+			t.flushPendingSGR(out)
+		}
+	}
+	t.putCell(r, fg)
+
+	if r != ' ' && !isPlaceholder {
+		hue := phase + t.freq*(float64(t.curRow)*0.6+float64(t.curCol))
+		out.WriteString(rainbowSeq(hue))
+	}
 	out.WriteRune(r)
 	t.curCol += runeWidth(r)
 }
 
 // putCell stores a character in the screen buffer at (curRow, curCol).
-func (t *RainbowTransformer) putCell(r rune, _ float64) {
+func (t *RainbowTransformer) putCell(r rune, fg []byte) {
 	if t.curRow < 0 || t.curRow >= t.scrRows || t.curCol < 0 || t.curCol >= t.scrCols {
 		return
 	}
 	idx := t.curRow*t.scrCols + t.curCol
-	t.cells[idx] = cell{ch: r, valid: true}
+	t.cells[idx] = cell{ch: r, valid: true, fgColor: fg}
 }
 
 // ─── scroll / erase helpers ─────────────────────────────────────────────
@@ -519,7 +582,13 @@ func (t *RainbowTransformer) deleteLine(n int) {
 // ─── CSI handler ────────────────────────────────────────────────────────
 
 func (t *RainbowTransformer) handleCSI(out *bytes.Buffer, seq []byte, final byte) {
-	params := parseCSIParams(seq)
+	params := parseCSIParams(seq, t.csiParamsBuf[:])
+
+	// Only flush SGR for erase/insert/delete CSI sequences (J, K, L, M) that clear screen cells,
+	// preserving pending SGR across cursor moves (H, A, B, C, etc.) and DECSET/DECRST mode changes.
+	if final == 'J' || final == 'K' || final == 'L' || final == 'M' {
+		t.flushPendingSGR(out)
+	}
 
 	switch final {
 	case 'A': // CUU – Cursor Up
@@ -622,13 +691,21 @@ func (t *RainbowTransformer) handleCSI(out *bytes.Buffer, seq []byte, final byte
 		}
 		out.Write(seq)
 
-	case 'm': // SGR – strip color params, keep style params
-		filtered := filterSGRParams(params)
-		out.WriteString("\x1b[")
-		if filtered != "" {
-			out.WriteString(filtered)
+	case 'm': // SGR – Only defer/buffer foreground truecolor SGR sequences
+		if isForegroundTruecolorSGR(params) {
+			t.flushPendingSGR(out)
+			t.pendingSGR.Write(seq)
+			t.hasPending = true
+		} else {
+			t.flushPendingSGR(out)
+			if len(params) == 0 {
+				out.Write(seq)
+			} else if filtered := filterSGRParams(params); filtered != "" {
+				out.WriteString("\x1b[")
+				out.WriteString(filtered)
+				out.WriteByte('m')
+			}
 		}
-		out.WriteByte('m')
 
 	default:
 		out.Write(seq)
@@ -637,25 +714,30 @@ func (t *RainbowTransformer) handleCSI(out *bytes.Buffer, seq []byte, final byte
 
 // ─── CSI parameter helpers ──────────────────────────────────────────────
 
-func parseCSIParams(seq []byte) []int {
-	s := string(seq)
-	open := strings.IndexByte(s, '[')
-	if open < 0 {
+func parseCSIParams(seq []byte, buf []int) []int {
+	if len(seq) < 3 {
 		return nil
 	}
-	body := s[open+1 : len(s)-1]
-	if body == "" {
+	body := seq[2 : len(seq)-1]
+	if len(body) > 0 && (body[0] >= '<' && body[0] <= '?') {
+		body = body[1:]
+	}
+	if len(body) == 0 {
 		return nil
 	}
-	parts := strings.Split(body, ";")
-	out := make([]int, 0, len(parts))
-	for _, p := range parts {
-		v, err := strconv.Atoi(p)
-		if err != nil {
-			v = 0
+
+	out := buf[:0]
+
+	current := 0
+	for _, b := range body {
+		if b == ';' || b == ':' {
+			out = append(out, current)
+			current = 0
+		} else if b >= '0' && b <= '9' {
+			current = current*10 + int(b-'0')
 		}
-		out = append(out, v)
 	}
+	out = append(out, current)
 	return out
 }
 
@@ -689,16 +771,8 @@ func filterSGRParams(params []int) string {
 	for i < len(params) {
 		p := params[i]
 		switch {
-		case p == 0:
-			kept = append(kept, p) // reset
-		case p == 1, p == 3, p == 4, p == 5, p == 6, p == 7, p == 8, p == 9:
-			kept = append(kept, p) // bold, italic, underline, blinks, reverse, conceal, strikethrough
-		case p == 2:
-			kept = append(kept, p) // dim (same param used by 38;2 sequence but context matters)
-		case p >= 21 && p <= 29:
-			kept = append(kept, p) // attribute resets (22=bold off, etc.)
-		case p >= 51 && p <= 59:
-			kept = append(kept, p) // framed, encircled, overline, etc.
+		case p == 0 || (p >= 1 && p <= 9) || (p >= 21 && p <= 29) || (p >= 51 && p <= 59):
+			kept = append(kept, p) // keep resets, styles (bold, dim, italic, underline, etc.), and their resets
 		case p == 38 || p == 48:
 			// Extended color: skip parameters (38;5;N or 38;2;R;G;B)
 			i++
@@ -712,16 +786,9 @@ func filterSGRParams(params []int) string {
 				}
 			}
 			continue
-		case p == 39 || p == 49:
-			// default fg/bg – strip
-		case p >= 90 && p <= 97:
-			// bright foreground – strip
-		case p >= 100 && p <= 107:
-			// bright background – strip
-		case p >= 30 && p <= 37:
-			// standard foreground – strip
-		case p >= 40 && p <= 47:
-			// standard background – strip
+		case p == 39 || p == 49 || (p >= 30 && p <= 37) || (p >= 40 && p <= 47) ||
+			(p >= 90 && p <= 97) || (p >= 100 && p <= 107):
+			// standard/bright foreground/background colors – strip
 		default:
 			kept = append(kept, p) // pass through unknown params
 		}
@@ -730,16 +797,22 @@ func filterSGRParams(params []int) string {
 	if len(kept) == 0 {
 		return ""
 	}
-	parts := make([]string, len(kept))
-	for i, v := range kept {
-		parts[i] = strconv.Itoa(v)
+	var sb strings.Builder
+	for idx, v := range kept {
+		if idx > 0 {
+			sb.WriteByte(';')
+		}
+		sb.WriteString(strconv.Itoa(v))
 	}
-	return strings.Join(parts, ";")
+	return sb.String()
 }
 
 // runeWidth returns the terminal display width of a rune.
 // CJK and fullwidth characters occupy 2 columns; most others occupy 1.
 func runeWidth(r rune) int {
+	if isZeroWidth(r) {
+		return 0
+	}
 	if r >= 0x1100 &&
 		(r <= 0x115F || r == 0x2329 || r == 0x232A ||
 			(r >= 0x2E80 && r <= 0xA4CF) ||
@@ -756,4 +829,66 @@ func runeWidth(r rune) int {
 		return 2
 	}
 	return 1
+}
+
+func (t *RainbowTransformer) flushPendingSGR(out *bytes.Buffer) {
+	if !t.hasPending {
+		return
+	}
+	params := parseCSIParams(t.pendingSGR.Bytes(), t.pendingCsiParamsBuf[:])
+	filtered := filterSGRParams(params)
+	if filtered != "" {
+		out.WriteString("\x1b[")
+		out.WriteString(filtered)
+		out.WriteByte('m')
+	}
+	t.pendingSGR.Reset()
+	t.hasPending = false
+}
+
+func isForegroundTruecolorSGR(params []int) bool {
+	i := 0
+	for i < len(params) {
+		p := params[i]
+		if p == 38 {
+			if i+1 < len(params) && params[i+1] == 2 {
+				return true
+			}
+		}
+		if p == 38 || p == 48 {
+			i++
+			if i < len(params) {
+				mode := params[i]
+				i++
+				if mode == 5 && i < len(params) {
+					i++
+				} else if mode == 2 {
+					i += 3
+				}
+			}
+			continue
+		}
+		i++
+	}
+	return false
+}
+
+func isZeroWidth(r rune) bool {
+	return (r >= 0x0300 && r <= 0x036F) ||
+		(r >= 0x1AB0 && r <= 0x1AFF) ||
+		(r >= 0x1DC0 && r <= 0x1DFF) ||
+		(r >= 0x20D0 && r <= 0x20FF) ||
+		(r >= 0xFE20 && r <= 0xFE2F) ||
+		(r >= 0xFE00 && r <= 0xFE0F) ||
+		(r >= 0xE0100 && r <= 0xE01EF) ||
+		(r >= 0x200B && r <= 0x200F) || // ZWSP, ZWNJ, ZWJ, LRM, RLM
+		r == 0xFEFF                      // BOM
+}
+
+// isPlaceholder checks if a rune is the special Kitty image placeholder character.
+// Kitty Graphics Protocol specifically uses U+10EEEE (IMAGE_PLACEHOLDER_CHAR)
+// to anchor images, which completely avoids conflicts with Nerd Font icons.
+// See: https://github.com/kovidgoyal/kitty/blob/master/kitty/data-types.h
+func isPlaceholder(r rune) bool {
+	return r == 0x10EEEE
 }

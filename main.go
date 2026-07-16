@@ -175,10 +175,19 @@ func runWithRainbow(path string, args []string, freq, speed, redrawHz float64) (
 
 	// Handle terminal resize: update the transformer, then forward to PTY.
 	go func() {
-		for range console.OnResize() {
-			nc, nr := console.Size()
-			transform.Resize(nr, nc)
-			_ = session.Resize(nc, nr)
+		resizeCh := console.OnResize()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case _, ok := <-resizeCh:
+				if !ok {
+					return
+				}
+				nc, nr := console.Size()
+				transform.Resize(nr, nc)
+				_ = session.Resize(nc, nr)
+			}
 		}
 	}()
 
