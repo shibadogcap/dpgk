@@ -49,6 +49,15 @@ echo hello | dpgk cat
 
 ## インストール
 
+### インストールせずに実行 (Go 1.17+)
+
+Goがインストールされている環境であれば、ビルドやインストールなしで、以下のコマンドで直接実行できます。
+
+```bash
+go run github.com/shibadogcap/dpgk@latest --help
+go run github.com/shibadogcap/dpgk@latest ls -la
+```
+
 ### バイナリをダウンロード
 
 [Releases](https://github.com/shibadogcap/dpgk/releases) から各プラットフォームのバイナリをダウンロードし、パスの通った場所に配置してください。
@@ -100,3 +109,11 @@ dpgk <command>
 - [`ptyx`](https://github.com/KennethanCeyer/ptyx) — クロスプラットフォームPTYライブラリ
 - [`lolcat`](https://github.com/busyloop/lolcat) — 虹色出力のインスピレーション元
 - `dpkg` — 名前をインスパイアしました
+
+### コントリビューター
+
+ご協力ありがとうございます！
+
+- [@iorinu](https://github.com/iorinu) (PR #1) — READMEのタイポ修正
+- [@rokuosan](https://github.com/rokuosan) (PR #2) — `go run` による直接実行を可能にするためのモジュール名修正
+- [@chan-mai](https://github.com/chan-mai) (PR #3) — 端末リサイズ時のバグ修正、ユニットテスト追加
