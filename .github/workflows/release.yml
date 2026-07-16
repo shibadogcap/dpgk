@@ -18,27 +18,27 @@ jobs:
           - os: linux
             arch: amd64
             ext: ""
-            artifact: dpgk-linux-amd64
+            artifact_name: dpgk-linux-amd64
           - os: linux
             arch: arm64
             ext: ""
-            artifact: dpgk-linux-arm64
+            artifact_name: dpgk-linux-arm64
           - os: darwin
             arch: amd64
             ext: ""
-            artifact: dpgk-darwin-amd64
+            artifact_name: dpgk-darwin-amd64
           - os: darwin
             arch: arm64
             ext: ""
-            artifact: dpgk-darwin-arm64
+            artifact_name: dpgk-darwin-arm64
           - os: windows
             arch: amd64
             ext: .exe
-            artifact: dpgk-windows-amd64.exe
+            artifact_name: dpgk-windows-amd64
           - os: windows
             arch: arm64
             ext: .exe
-            artifact: dpgk-windows-arm64.exe
+            artifact_name: dpgk-windows-arm64
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -48,17 +48,27 @@ jobs:
         with:
           go-version: '1.24'
 
-      - name: Build
+      - name: Build and Package
         run: |
+          BIN_NAME="dpgk${{ matrix.ext }}"
           GOOS=${{ matrix.os }} GOARCH=${{ matrix.arch }} go build \
             -ldflags="-s -w" \
-            -o ${{ matrix.artifact }} .
+            -o "$BIN_NAME" .
+          
+          # Generate CREDITS containing licenses of all dependencies
+          go run github.com/Songmu/gocredits/cmd/gocredits@latest . > CREDITS
+          
+          # Create ZIP including binary, LICENSE and generated CREDITS
+          zip -r "${{ matrix.artifact_name }}.zip" "$BIN_NAME" LICENSE CREDITS
+          
+          # Clean up temp files
+          rm -rf "$BIN_NAME" CREDITS
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
-          path: ${{ matrix.artifact }}
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.artifact_name }}.zip
 
   release:
     name: Create Release
@@ -76,8 +86,9 @@ jobs:
       - name: Compute checksums
         run: |
           cd artifacts
-          find . -type f | sort | while read f; do
-            sha256sum "$f" >> ../checksums.txt
+          find . -type f -name "*.zip" | sort | while read f; do
+            fn=$(basename "$f")
+            (cd "$(dirname "$f")" && sha256sum "$fn") >> ../checksums.txt
           done
 
       - name: Create Release
@@ -93,12 +104,13 @@ jobs:
 
             | Platform | Architecture | Binary |
             |----------|-------------|--------|
-            | Linux | amd64 | [dpgk-linux-amd64] |
-            | Linux | arm64 | [dpgk-linux-arm64] |
-            | macOS (Intel) | amd64 | [dpgk-darwin-amd64] |
-            | macOS (Apple Silicon) | arm64 | [dpgk-darwin-arm64] |
-            | Windows | amd64 | [dpgk-windows-amd64.exe] |
-            | Windows | arm64 | [dpgk-windows-arm64.exe] |
+            | Linux | amd64 | [dpgk-linux-amd64.zip] |
+            | Linux | arm64 | [dpgk-linux-arm64.zip] |
+            | macOS (Intel) | amd64 | [dpgk-darwin-amd64.zip] |
+            | macOS (Apple Silicon) | arm64 | [dpgk-darwin-arm64.zip] |
+            | Windows | amd64 | [dpgk-windows-amd64.zip] |
+            | Windows | arm64 | [dpgk-windows-arm64.zip] |
           files: |
-            artifacts/*/*
+            artifacts/*/*.zip
             checksums.txt
+

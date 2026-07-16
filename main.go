@@ -15,7 +15,7 @@ import (
 	"github.com/KennethanCeyer/ptyx"
 )
 
-const version = "0.1.0"
+const version = "0.1.1"
 
 func main() {
 	// Parse flags.
@@ -24,15 +24,36 @@ func main() {
 	redraw := flag.Float64("redraw", 0, "Static content redraw in Hz (0=off, 1-5 recommended). Caution: may flicker with TUI apps")
 	showVer := flag.Bool("version", false, "Show version")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "Usage: dpgk [options] <command> [args...]\n\n")
-		fmt.Fprintf(os.Stderr, "Run a command and rainbow-color all its terminal output.\n\n")
-		fmt.Fprintf(os.Stderr, "Options:\n")
+		var out io.Writer = os.Stderr
+		var transform *RainbowTransformer
+		if isTerminal() {
+			var cols, rows int = 80, 24
+			if console, err := ptyx.NewConsole(); err == nil {
+				cols, rows = console.Size()
+				console.Close()
+			}
+			transform = NewRainbowTransformer(os.Stderr, 0, *freq*20, rows, cols, 0)
+			out = transform
+		}
+
+		fmt.Fprintf(out, "Usage: dpgk [options] <command> [args...]\n\n")
+		fmt.Fprintf(out, "Run a command and rainbow-color all its terminal output.\n\n")
+		fmt.Fprintf(out, "Options:\n")
+
+		oldOutput := flag.CommandLine.Output()
+		flag.CommandLine.SetOutput(out)
 		flag.PrintDefaults()
-		fmt.Fprintf(os.Stderr, "\nExamples:\n")
-		fmt.Fprintf(os.Stderr, "  dpgk ls -la\n")
-		fmt.Fprintf(os.Stderr, "  dpgk --speed=30 vim main.go\n")
-		fmt.Fprintf(os.Stderr, "  dpgk --freq=2.0 htop\n")
-		fmt.Fprintf(os.Stderr, "  dpgk --redraw=2 vim  # animated static buffer (may flicker)\n")
+		flag.CommandLine.SetOutput(oldOutput)
+
+		fmt.Fprintf(out, "\nExamples:\n")
+		fmt.Fprintf(out, "  dpgk ls -la\n")
+		fmt.Fprintf(out, "  dpgk --speed=30 vim main.go\n")
+		fmt.Fprintf(out, "  dpgk --freq=2.0 htop\n")
+		fmt.Fprintf(out, "  dpgk --redraw=2 vim  # animated static buffer (may flicker)\n")
+
+		if transform != nil {
+			transform.Close()
+		}
 	}
 	flag.Parse()
 
