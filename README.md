@@ -51,7 +51,7 @@ echo hello | dpgk cat
 
 ### バイナリをダウンロード
 
-[Releases](https://github.com/shibadogcap/dpgk/releases) から各プラットフォームのバイナリをダウンロードし、パスの遠た場所に配置してください。
+[Releases](https://github.com/shibadogcap/dpgk/releases) から各プラットフォームのバイナリをダウンロードし、パスの通った場所に配置してください。
 
 ### 自分でビルド
 
