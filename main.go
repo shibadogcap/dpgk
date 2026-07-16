@@ -169,17 +169,18 @@ func runWithRainbow(path string, args []string, freq, speed, redrawHz float64) (
 		}
 	}()
 
-	// Handle terminal resize: forward to PTY.
-	go func() {
-		for range console.OnResize() {
-			nc, nr := console.Size()
-			_ = session.Resize(nc, nr)
-		}
-	}()
-
 	// Set up rainbow transformer for PTY output.
 	transform := NewRainbowTransformer(console.Out(), speed, freq*20, rows, cols, redrawHz)
 	defer transform.Close()
+
+	// Handle terminal resize: update the transformer, then forward to PTY.
+	go func() {
+		for range console.OnResize() {
+			nc, nr := console.Size()
+			transform.Resize(nr, nc)
+			_ = session.Resize(nc, nr)
+		}
+	}()
 
 	writerDone := make(chan error, 1)
 	readerDone := make(chan error, 1)

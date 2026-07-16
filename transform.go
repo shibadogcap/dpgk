@@ -35,8 +35,8 @@ type cell struct {
 // ─── RainbowTransformer ─────────────────────────────────────────────────
 
 type RainbowTransformer struct {
-	mu      sync.Mutex
-	dst     io.Writer
+	mu  sync.Mutex
+	dst io.Writer
 
 	// Animation
 	phase     atomic.Int64 // fixed-point degrees * 1000
@@ -113,6 +113,37 @@ func (t *RainbowTransformer) Close() {
 	})
 }
 
+// Resize updates the tracked screen size while preserving visible cells.
+func (t *RainbowTransformer) Resize(rows, cols int) {
+	if rows <= 0 || cols <= 0 {
+		return
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if rows == t.scrRows && cols == t.scrCols {
+		return
+	}
+
+	cells := make([]cell, rows*cols)
+	copyRows := min(rows, t.scrRows)
+	copyCols := min(cols, t.scrCols)
+	for row := 0; row < copyRows; row++ {
+		oldStart := row * t.scrCols
+		newStart := row * cols
+		copy(cells[newStart:newStart+copyCols], t.cells[oldStart:oldStart+copyCols])
+	}
+
+	t.scrRows = rows
+	t.scrCols = cols
+	t.cells = cells
+	t.curRow = clamp(t.curRow, 0, rows-1)
+	t.curCol = clamp(t.curCol, 0, cols-1)
+	t.saveRow = clamp(t.saveRow, 0, rows-1)
+	t.saveCol = clamp(t.saveCol, 0, cols-1)
+}
+
 // ─── animation goroutines ───────────────────────────────────────────────
 
 func (t *RainbowTransformer) animate() {
@@ -142,10 +173,14 @@ func (t *RainbowTransformer) animLoop(redrawHz float64) {
 		case <-tick.C:
 			// Require a longer idle period (3s) before redrawing,
 			// so actively-edited TUI apps like vim don't flicker.
-			if time.Since(t.idleSince) > 3*time.Second &&
+			t.mu.Lock()
+			shouldRedraw := time.Since(t.idleSince) > 3*time.Second &&
 				t.altScreen &&
 				t.scrRows > 0 && t.scrCols > 0 &&
-				t.hasAnyCell() {
+				t.hasAnyCell()
+			t.mu.Unlock()
+
+			if shouldRedraw {
 				t.animRunning.Store(true)
 				t.redraw()
 			} else {
