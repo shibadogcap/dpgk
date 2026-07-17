@@ -155,3 +155,4 @@ dpgk <command>
 - [@rokuosan](https://github.com/rokuosan) (PR #2) — `go run` による直接実行を可能にするためのモジュール名修正
 - [@chan-mai](https://github.com/chan-mai) (PR #3) — 端末リサイズ時のバグ修正、ユニットテスト追加
 - [@Tangping_Manong](https://x.com/Tangping_Manong) (X/Twitter) — `mise` および `aqua` によるインストール方法の追加をご提案いただきました ([ポスト](https://x.com/Tangping_Manong/status/2077738729343729995))
+- [@Thukumo](https://github.com/Thukumo) (PR #4) — foot, kittyでの画像表示サポート、ZWJ絵文字のサポート
