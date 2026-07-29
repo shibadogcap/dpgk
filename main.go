@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"syscall"
 	"time"
@@ -15,7 +16,21 @@ import (
 	"github.com/KennethanCeyer/ptyx"
 )
 
-const version = "0.1.2"
+const dpgkLogo = `
+ ██████╗  ██████╗   ██████╗  ██╗  ██╗
+ ██╔══██╗ ██╔══██╗ ██╔════╝  ██║ ██╔╝
+ ██║  ██║ ██████╔╝ ██║  ███╗ █████╔╝
+ ██║  ██║ ██╔═══╝  ██║   ██║ ██╔═██╗
+ ██████╔╝ ██║      ╚██████╔╝ ██║  ██╗
+ ╚═════╝  ╚═╝       ╚═════╝  ╚═╝  ╚═╝
+`
+
+// version is set at build time via -ldflags, e.g.:
+//
+//	go build -ldflags="-X main.version=0.1.4" -o dpgk .
+//
+// The fallback is used for local development (go run, go build without ldflags).
+var version = "0.0.0-dev"
 
 func main() {
 	// Parse flags.
@@ -36,6 +51,8 @@ func main() {
 			out = transform
 		}
 
+		fmt.Fprint(out, dpgkLogo)
+		fmt.Fprintf(out, "dpgk v%s\n\n", version)
 		fmt.Fprintf(out, "Usage: dpgk [options] <command> [args...]\n\n")
 		fmt.Fprintf(out, "Run a command and rainbow-color all its terminal output.\n\n")
 		fmt.Fprintf(out, "Options:\n")
@@ -77,6 +94,12 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Prevent recursive dpgk-in-dpgk: refuse to spawn ourselves.
+	if isSelf(fullPath) {
+		fmt.Fprintf(os.Stderr, "dpgk: you've had enough dopamine!\n")
+		os.Exit(1)
+	}
+
 	// Run with rainbow PTY if terminal; otherwise exec directly.
 	var exitCode int
 	if isTerminal() {
@@ -88,6 +111,19 @@ func main() {
 		fmt.Fprintf(os.Stderr, "dpgk: %v\n", err)
 	}
 	os.Exit(exitCode)
+}
+
+// isSelf checks whether the resolved command path points to the same binary
+// as the currently running dpgk process. Used to reject recursive invocations
+// like "dpgk dpgk" that create wasteful nested process chains.
+func isSelf(fullPath string) bool {
+	self, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	self, _ = filepath.EvalSymlinks(self)
+	target, _ := filepath.EvalSymlinks(fullPath)
+	return self == target
 }
 
 // isTerminal checks if stdout is a terminal.
