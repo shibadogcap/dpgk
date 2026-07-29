@@ -360,7 +360,13 @@ func (t *RainbowTransformer) Write(p []byte) (int, error) {
 			}
 
 		case stateBypass:
-			if b == '\x1b' {
+			// Per VT510, DCS/APC strings can be terminated by ST (0x9C or ESC \),
+			// CAN (0x18), or SUB (0x1A). Handle all of them to avoid unbounded
+			// bypass on Windows where ConPTY may emit these terminators.
+			if b == 0x9c || b == 0x18 || b == 0x1a {
+				out.WriteByte(b)
+				t.state = stateText
+			} else if b == '\x1b' {
 				out.WriteByte('\x1b')
 				t.state = stateESCInBypass
 			} else {
@@ -397,6 +403,11 @@ func (t *RainbowTransformer) handleTextByte(out *bytes.Buffer, phase float64, b 
 			t.curRow++
 		}
 		t.curCol = 0
+		// Write \r before \n because DISABLE_NEWLINE_AUTO_RETURN (set by
+		// console.EnableVT on Windows) suppresses the implicit carriage return
+		// that normally follows \n. Without \r, the terminal cursor stays at the
+		// same column, causing subsequent characters to appear far right.
+		out.WriteByte('\r')
 		out.WriteByte(b)
 	case '\r':
 		t.curCol = 0
@@ -406,6 +417,8 @@ func (t *RainbowTransformer) handleTextByte(out *bytes.Buffer, phase float64, b 
 		for j := 0; j < tab; j++ {
 			if t.curCol < t.scrCols {
 				t.putCell(' ', nil)
+				hue := phase + t.freq*(float64(t.curRow)*0.6+float64(t.curCol))
+				out.WriteString(rainbowSeq(hue))
 				out.WriteByte(' ')
 				t.curCol++
 			}
