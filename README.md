@@ -1,3 +1,4 @@
+![dpgk](https://github.com/user-attachments/assets/c2471373-e5a8-495a-91bf-4d5ba64867c7)
 # dpgk
 
 **ドーパミン中毒のガキ** 専用、問答無用でターミナルを虹色にするやつ。
@@ -56,6 +57,14 @@ Goがインストールされている環境であれば、ビルドやインス
 ```bash
 go run github.com/shibadogcap/dpgk@latest --help
 go run github.com/shibadogcap/dpgk@latest ls -la
+```
+
+### wingetでインストール
+
+Windows環境であれば、wingetから導入できます。
+
+```powershell
+winget install shibadogcap.dpgk
 ```
 
 ### バイナリマネージャ経由でインストール
